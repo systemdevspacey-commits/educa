@@ -1,0 +1,15 @@
+"use client";
+import { useEffect, useRef, type ReactNode } from "react";
+import { X, ArrowUpRight, Layers, Code2, TrendingUp, Sparkles, LoaderCircle } from "lucide-react";
+import type { Course } from "./data";
+export function Modal({title, children, onClose, wide = false}: {title: string; children: ReactNode; onClose: () => void; wide?: boolean}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { const el = ref.current; el?.showModal(); return () => el?.close(); }, []);
+  return <dialog ref={ref} className={`modal ${wide ? "wide" : ""}`} onCancel={onClose} onClick={e => {if (e.target === ref.current) onClose();}}><header><h2>{title}</h2><button className="icon-btn" onClick={onClose} aria-label="Fechar"><X size={20}/></button></header><div className="modal-body">{children}</div></dialog>;
+}
+export function Empty({title, text, children}: {title: string; text: string; children?: ReactNode}) { return <div className="empty"><span className="empty-icon"><Layers size={30}/></span><h3>{title}</h3><p>{text}</p>{children}</div>; }
+export function Loading(){return <div className="loading"><LoaderCircle className="spin" size={25}/><span>Preparando seu espaço de aprendizagem…</span></div>;}
+export function CourseArt({course, small = false}: {course: Course; small?: boolean}) { return <div className={`course-art ${course.color} ${small ? "small" : ""}`}><div className="art-grid"/><span className="art-eyebrow">EDUCA / {course.category.toUpperCase()}</span>{course.color === "orange" ? <><div className="art-word">make<br/><i>it happen.</i></div><TrendingUp className="art-symbol" strokeWidth={1.4}/><span className="art-caption">ESTRATÉGIA QUE TRANSFORMA.</span></> : course.color === "green" ? <><div className="code-window"><div><i/><i/><i/></div><span><b>import</b> possibilidades</span><span>futuro = <em>você.criar()</em></span><span><b>print</b>(futuro)</span></div><Code2 className="art-code"/><span className="art-caption">SEU PRÓXIMO PASSO, EM CÓDIGO.</span></> : <><div className="design-tiles"><div>Aa<span>TYPE MATTERS</span></div><div><Sparkles size={58} strokeWidth={1}/></div><div/><div><ArrowUpRight size={65} strokeWidth={1.5}/></div></div><span className="art-caption">IDEIAS GANHAM FORMA.</span></>}<span className="art-level">{course.level}</span></div>; }
+export function ProgressBar({value}: {value: number}) {return <div className="progress-track" role="progressbar" aria-valuenow={value} aria-valuemin={0} aria-valuemax={100}><div style={{width: `${value}%`}}/></div>;}
+export function Avatar({name, small=false}: {name: string; small?: boolean}) {return <span className={`avatar ${small ? "sm" : ""}`}>{name.split(/\s/).slice(0,2).map(s => s[0]).join("").toUpperCase()}</span>;}
+export function download(name: string, text: string, type="text/plain;charset=utf-8") { const url = URL.createObjectURL(new Blob([text], {type})); const a = document.createElement("a"); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }

@@ -1,0 +1,24 @@
+import assert from "node:assert/strict";
+const base="http://127.0.0.1:8791";
+const users={admin:{id:"local_seedy",email:"seedy@sites.test"},teacher:{id:"qa_teacher",email:"professor@example.test"},student:{id:"qa_student",email:"aluno@example.test"}};
+async function request(who,body,path="/api/campus") {const headers={};if(who){headers["oai-authenticated-user-id"]=users[who].id;headers["oai-authenticated-user-email"]=users[who].email;}if(body)headers["Content-Type"]="application/json";const r=await fetch(base+path,{method:body?"POST":"GET",headers,body:body?JSON.stringify(body):undefined});return {status:r.status,data:await r.json()};}
+for(const [role,key] of [["teacher","teacher"],["student","student"]]) assert.equal((await request("admin",{action:"member",member:{email:users[key].email,name:`QA ${key}`,role,active:1}})).status,200);
+const student=(await request("student")).data;assert.equal(student.user.role,"student");assert(student.courses.every(c=>c.published));assert(student.courses.every(c=>c.assessments.every(a=>a.questions.every(q=>!('correct' in q)&&!('explanation' in q)))));assert(student.progress.every(p=>p.user_id===users.student.id));assert.equal(student.members.length,0);
+const course={...structuredClone(student.courses[0]),id:"qa-permissions-course",title:"Curso privado de verificação",published:false,assessments:[],lessons:student.courses[0].lessons.map(l=>({...l,id:"perm-"+l.id}))};
+assert.equal((await request("student",{action:"saveCourse",course})).status,403);
+assert.equal((await request("student",{action:"member",member:{email:users.student.email,name:"QA student",role:"admin",active:1}})).status,403);
+assert.equal((await request("teacher",{action:"saveCourse",course:student.courses[0]})).status,403);
+assert.equal((await request("teacher",{action:"saveCourse",course})).status,200);
+assert(!(await request("student")).data.courses.some(c=>c.id===course.id));
+assert.equal((await request("student",{action:"progress",courseId:course.id,lessonId:course.lessons[0].id,completed:true})).status,404);
+assert.equal((await request("teacher",{action:"saveCourse",course:{...course,published:true}})).status,200);
+assert((await request("student")).data.courses.some(c=>c.id===course.id));
+assert.equal((await request("student",{action:"note",courseId:course.id,lessonId:course.lessons[0].id,content:"Anotação privada do aluno"})).status,200);
+assert(!(await request("teacher")).data.notes.some(n=>n.content==="Anotação privada do aluno"));
+assert.equal((await request(null,{action:"saveCourse",course})).status,401);
+const file=(await request("admin")).data.assets.find(a=>a.course_id==="qa-private-course");assert(file,"QA file exists");
+const denied=await fetch(base+"/api/files?id="+file.id,{headers:{"oai-authenticated-user-id":users.student.id,"oai-authenticated-user-email":users.student.email}});assert.equal(denied.status,404);
+assert.equal((await request("admin",{action:"member",member:{email:users.student.email,name:"QA student",role:"student",active:0}})).status,200);
+assert.equal((await request("student")).status,403);
+assert.equal((await request("admin",{action:"member",member:{email:users.student.email,name:"QA student",role:"student",active:1}})).status,200);
+console.log(JSON.stringify({ok:true,checks:["student-role","published-only","answers-hidden","personal-progress-only","member-list-protected","student-course-edit-denied","role-escalation-denied","teacher-other-course-denied","teacher-own-course-save","draft-hidden","draft-progress-denied","published-course-visible","private-notes","anonymous-write-denied","private-file-denied","suspended-member-denied"]},null,2));

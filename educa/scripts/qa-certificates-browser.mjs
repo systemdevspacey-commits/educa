@@ -1,0 +1,47 @@
+import {spawn} from 'node:child_process';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+export async function runCertificateBrowser({teacher,student,stamp,base}){
+ const out=path.resolve('outputs');mkdirSync(out,{recursive:true});
+ const browser=spawn('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--remote-debugging-port=9240',`--user-data-dir=${path.join(out,'qa-certificates-browser')}`,'about:blank'],{windowsHide:true,stdio:'ignore'});
+ const sleep=ms=>new Promise(r=>setTimeout(r,ms));let ws,counter=0;const waiting=new Map(),errors=[];
+ function cdp(method,params={}){const id=++counter;return new Promise((resolve,reject)=>{const timeout=setTimeout(()=>{waiting.delete(id);reject(new Error('CDP timeout '+method));},30000);waiting.set(id,{resolve,reject,timeout});ws.send(JSON.stringify({id,method,params}));});}
+ async function evaluate(expression){const r=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(JSON.stringify(r.exceptionDetails));return r.result.value;}
+ async function until(expression,label){for(let i=0;i<160;i++){if(await evaluate(`Boolean(${expression})`))return;await sleep(250);}throw new Error('Timed out: '+label);}
+ async function click(text,selector='button'){await evaluate(`(()=>{const e=[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.textContent.trim()===${JSON.stringify(text)});if(!e)throw new Error('Missing button '+${JSON.stringify(text)});e.click();})()`);await sleep(200);}
+ async function fill(selector,value){await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw new Error('Missing field');const setter=Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set;setter.call(e,${JSON.stringify(String(value))});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`);}
+ async function shot(name,width=1440,height=1000){await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<760});await sleep(400);const r=await cdp('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});writeFileSync(path.join(out,name),Buffer.from(r.data,'base64'));}
+ async function login(user){await cdp('Page.navigate',{url:base+'/login'});await until("document.querySelector('.auth-form[data-ready=true]')",'login');assert(!await evaluate("document.body.innerText.includes('convite')"));await fill('input[name=email]',user.email);await fill('input[name=password]',user.password);await evaluate("document.querySelector('.auth-form').requestSubmit()");await until("document.querySelector('.portal-main')",'portal');}
+ async function logout(){await evaluate("document.querySelector('button[aria-label=\"Sair da conta\"]').click()");await until("location.pathname==='/login'&&document.querySelector('.auth-form[data-ready=true]')",'logout');}
+ try{
+  let targets;for(let i=0;i<80;i++){try{targets=await(await fetch('http://127.0.0.1:9240/json')).json();if(targets.length)break;}catch{}await sleep(250);}
+  assert(targets?.length);ws=new WebSocket(targets[0].webSocketDebuggerUrl);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});
+  ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=waiting.get(m.id);if(p){clearTimeout(p.timeout);waiting.delete(m.id);m.error?p.reject(new Error(JSON.stringify(m.error))):p.resolve(m.result);}}if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails);};
+  await cdp('Page.enable');await cdp('Runtime.enable');await cdp('Network.clearBrowserCookies');await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+
+  const title='Certificação pelo navegador '+stamp;
+  async function openSection(label){await evaluate(`(()=>{const b=[...document.querySelectorAll('.portal-sidebar nav button')].find(b=>b.textContent.startsWith(${JSON.stringify(label)}));b.click();})()`);await sleep(250);}
+  async function cardClick(selector,text,button){await evaluate(`(()=>{const card=[...document.querySelectorAll(${JSON.stringify(selector)})].find(c=>c.textContent.includes(${JSON.stringify(text)}));if(!card)throw new Error('Missing card');const b=[...card.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(button)});if(!b)throw new Error('Missing card action');b.click();})()`);}
+  await login(teacher);await openSection('Atividades');await until("document.querySelector('.portal-exams')",'exams');await click('Cadastrar prova');await until("document.querySelector('dialog input[name=title]')",'exam form');
+  await fill('dialog input[name=title]',title);await fill('dialog textarea[name=description]','Prova para validar o fluxo de certificação.');
+  await fill('dialog select[aria-label="Regra de certificação"]','score');await fill('dialog input[name=passingScore]',70);
+  await fill('dialog .exam-question-editor textarea','Qual alternativa está correta?');
+  for(let i=0;i<4;i++)await fill(`dialog .exam-question-editor label:nth-of-type(${i+2}) input`,i===0?'Alternativa correta':'Alternativa incorreta '+i);
+  await click('Publicar prova');await until(`!document.querySelector('dialog')&&[...document.querySelectorAll('.exam-card')].some(e=>e.textContent.includes(${JSON.stringify(title)}))`,'published exam');await shot('cert-professor-provas.png');
+  await logout();await login(student);await openSection('Atividades');await until(`[...document.querySelectorAll('.exam-card')].some(e=>e.textContent.includes(${JSON.stringify(title)}))`,'student exam');await cardClick('.exam-card',title,'Iniciar prova');
+  await until("document.querySelector('.exam-session input[type=radio]')",'exam questions');await evaluate("document.querySelector('.exam-session input[type=radio]').click()");await until("document.querySelector('.exam-session input[type=radio]').checked",'answer');await shot('cert-aluno-prova.png');
+  await click('Finalizar prova');await until("document.querySelector('.exam-result-box')",'result');assert(await evaluate("document.querySelector('.exam-result-box').textContent.includes('100%')"));await click('Solicitar certificado');await until("document.querySelector('.exam-result-box').textContent.includes('Solicitação enviada')",'requested');
+  await logout();await login(teacher);await openSection('Certificação');await until(`[...document.querySelectorAll('.cert-card')].some(e=>e.textContent.includes(${JSON.stringify(title)}))`,'teacher inbox');await shot('cert-solicitacoes.png');await cardClick('.cert-card',title,'Abrir solicitação');
+  await until("document.querySelector('input[name=participantName]')",'issue form');await fill('input[name=participantName]','João da Conceição e Silva');await fill('input[name=issueDate]','2027-04-12');await click('Visualizar certificado');
+  await until("document.querySelector('.cert-preview .pdf-canvas[aria-busy=false]')",'preview');await until("document.querySelector('.pdf-text')?.textContent.includes('João da Conceição e Silva')",'preview name');
+  await fill('input[name=issueDate]','2027-05-13');assert(!await evaluate("document.querySelector('.cert-preview')"));await click('Visualizar certificado');await until("document.querySelector('.pdf-text')?.textContent.includes('13 de maio de 2027')",'updated preview date');await shot('cert-previa-professor.png');
+  await click('Emitir e disponibilizar ao aluno');await until("document.querySelector('.cert-status')?.textContent.includes('Certificado emitido')",'issued');await until("document.querySelector('.pdf-canvas[aria-busy=false]')",'issued PDF');
+  await logout();await login(student);await openSection('Certificação');await until(`[...document.querySelectorAll('.cert-card')].some(e=>e.textContent.includes(${JSON.stringify(title)})&&e.textContent.includes('Emitido'))`,'student issued certificate');await cardClick('.cert-card',title,'Abrir certificado');
+  await until("document.querySelector('.pdf-text')?.textContent.includes('13 de maio de 2027')",'student PDF');assert(await evaluate("document.querySelector('.pdf-text').textContent.includes('João da Conceição e Silva')"));
+  await shot('cert-aluno-emitido.png');await shot('cert-aluno-mobile.png',390,844);assert(await evaluate('document.documentElement.scrollWidth<=innerWidth'));
+  const download=await evaluate("(async()=>{const a=document.querySelector('a[href*=download]');const r=await fetch(a.href);return {status:r.status,type:r.headers.get('content-type'),size:(await r.arrayBuffer()).byteLength};})()");assert.equal(download.status,200);assert.equal(download.type,'application/pdf');assert(download.size>10000);
+  assert.equal(errors.length,0,JSON.stringify(errors));console.log('OK: browser exam authoring, passing rule, student request, teacher preview, issue and mobile download');
+ }catch(e){if(ws?.readyState===1){console.error(await evaluate("JSON.stringify({title:document.querySelector('h1')?.textContent,errors:[...document.querySelectorAll('[role=alert]')].map(e=>e.textContent)})"));console.error(JSON.stringify(errors));await shot('cert-failure.png').catch(()=>{});}throw e;}
+ finally{if(ws?.readyState===1){try{await cdp('Browser.close');}catch{}ws.close();}browser.kill();}
+}
